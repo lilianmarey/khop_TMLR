@@ -1,0 +1,30 @@
+# Python 3.10, CUDA 12.1. These are the versions the reported results were
+# produced with.
+#
+#   pip install -r requirements.txt
+--extra-index-url https://download.pytorch.org/whl/cu121
+--find-links https://data.pyg.org/whl/torch-2.2.0+cu121.html
+
+# core
+numpy==1.26.4            # torch 2.2 is built against NumPy 1.x: do not upgrade
+scipy==1.15.3
+pandas==2.3.3
+networkx==3.2.1
+scikit-learn==1.7.2
+tqdm==4.67.3
+
+# models
+torch==2.2.0+cu121
+torch-geometric==2.7.0
+torch_scatter==2.1.2+pt22cu121   # Graphair
+gensim==4.4.0                    # skip-gram of the walk-based predictors
+
+# vendored baselines
+tensorflow-cpu==2.19.1   # FairMILE
+deeprobust==0.2.11       # EDITS
+numba==0.67.0            # deeprobust
+pyro-ppl==1.9.1          # Graphair
+natsort==8.4.0           # DeBayes
+
+# figures
+matplotlib==3.10.9
