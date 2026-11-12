@@ -16,9 +16,10 @@ khopfair/        the library
   datasets.py      dataset loaders and toy graphs
   splits.py        80/20 edge splits and negative sampling, shared by all methods
   khop.py          k-hop indicator matrices: exact (sparse) and differentiable (Eq. 1)
-  metrics.py       NF^(k), NB^(k), SP, EO, AUC, Hits@K
+  metrics.py       NF^(k), its scale-free and composition-controlled variants, NB^(k), SP, EO, AUC, Hits@K
   predictors.py    N2V, GCN, SAGE and the shared logistic head
   baselines.py     FairWalk, CrossWalk, DeBayes, UGE, EDITS, FairMILE, Graphair
+  moral.py         MORAL: decoupled group-pair GCNs and greedy KL merge
   mitigation.py    post-processing (per distance, aggregated, SP) and rewiring
   evaluation.py    all reported metrics in one call
 experiments/     one script per experiment; results go to results/
@@ -62,14 +63,25 @@ What each step computes:
 |---|---|
 | `experiments/run_structure.py` | orders K, `NB^(k)` and target hops (Table 1, Section 6.1) |
 | `experiments/run_rewiring.py` | greedy edge additions against `NB^(k)` (Section 6.2) |
+| `experiments/run_rewiring_random_null.py`, `diag_random_null_summary.py` | random edge addition, correlations on levels and on steps (Figure 21) |
 | `experiments/run_toy.py` | toy graphs vs. assortativity (Appendix B, Table 3) |
-| `experiments/run_models.py` | 3 link predictors and 7 fairness-aware baselines, scored and evaluated |
+| `experiments/run_models.py` | 3 link predictors and 8 fairness-aware baselines (`--models MORAL` for the last one), scored and evaluated |
 | `experiments/run_validation.py` | choice of alpha on a validation split, for the three post-processings |
 | `experiments/run_postprocess.py` | post-processing at each target hop (Section 6.3) |
 | `experiments/run_weighted.py` | aggregated post-processing on `NF~` (Section 6.4) |
 | `experiments/run_dyadic_post.py` | SP post-processing baseline (Section 6.4) |
 | `experiments/run_segregation.py` | segregated nodes under recommendations (Section 6.5) |
 | `experiments/run_scalability.py` | runtimes, including Deezer (Section 6.6) |
+| `experiments/run_postprocess_heldout.py`, `diag_heldout_baselines.py` | corrections fitted on half of the k-hop pairs (Table 13) |
+| `experiments/run_recommendation_budget.py` | recommendations with a budget per node (Section 6.5, Figures 5, 23 and 24, Table 16) |
+| `experiments/run_frontiers.py` | trade-off curves between AUC and the gaps, over alpha and over the baselines' own fairness parameter (Figure 18) |
+| `experiments/diag_composition_nf.py` | reference predictors, scale-free and composition-controlled gaps, MORAL on a common scale (Appendix D, Figures 9 to 11; Table 5) |
+| `experiments/diag_scale_postprocessed.py` | score scale and utility by group after post-processing (Tables 14 and 17) |
+| `experiments/diag_segregation_endpoints.py` | nodes freed by each edge-addition strategy and held-out edges among the top pairs (Section 6.5, Appendices F.4 and F.5) |
+| `experiments/diag_sensitivity_min_size.py` | small k-hop neighborhoods (Figure 22) |
+| `experiments/diag_distance_shift.py`, `diag_alpha_criterion.py` | training distance of held-out edges (Appendix F.5), criterion of alpha (Appendix E) |
+| `experiments/worked_example.py` | numbers of the worked example (Appendix C, Table 4) |
+| `experiments/check_claims.py` | checks the numbers stated in the paper against `results/` |
 
 The slowest parts are DeBayes, which runs on CPU and scales poorly with the
 number of nodes, and the scalability study on Deezer, which needs about 40 GB
@@ -83,28 +95,47 @@ LaTeX fragments for tables).
 | Paper | Output file | Script |
 |---|---|---|
 | Figure 2 | `fig2_main` | `fig2_bias_vs_fairness.py` (options in `reproduce.sh`) |
-| Figure 3 | `fig3_main` | `fig3_cross_hop.py` |
+| Figure 3 | `fig3_main_delta` | `fig3_cross_hop.py --delta` |
 | Figure 4 | `fig4_main` | `fig4_auc_vs_nf.py` |
-| Figure 5 | `fig7_segregation` | `fig_segregation.py` |
+| Figure 5 | `fig_reach_GCN` | `fig_reach.py --model GCN` |
 | Figure 6 | `fig6_runtime` | `fig6_runtime.py` |
-| Figure 8 | `fig2_bias_vs_fairness` | `fig2_bias_vs_fairness.py` |
-| Figure 9 | `fig3_cross_hop` | `fig3_cross_hop.py` |
-| Figure 10 | `fig4_auc_vs_nf` | `fig4_auc_vs_nf.py` |
-| Figure 11 | `fig9_nb_nf` | `fig9_nb_nf.py` |
-| Figure 12 | `fig3_delta` | `fig3_cross_hop.py --delta` |
-| Figure 13 | `fig5_alpha` | `fig5_alpha.py` |
-| Figure 14 | `fig8_pareto` | `fig8_pareto.py` |
-| Figure 15 | `fig12_segregation_n2v` | `fig_segregation.py --models N2V` |
+| Figure 9 | `figD_profiles` | `fig_structural_controls.py` |
+| Figure 10 | `figD_floor` | `fig_structural_controls.py` |
+| Figure 11 | `figD_correlations` | `fig_structural_controls.py` |
+| Figure 12 | `fig2_bias_vs_fairness` | `fig2_bias_vs_fairness.py` |
+| Figure 13 | `fig3_cross_hop` | `fig3_cross_hop.py` |
+| Figure 14 | `fig4_auc_vs_nf` | `fig4_auc_vs_nf.py` |
+| Figure 15 | `fig9_nb_nf` | `fig9_nb_nf.py` |
+| Figure 16 | `fig3_delta` | `fig3_cross_hop.py --delta` |
+| Figure 17 | `fig5_alpha` | `fig5_alpha.py` |
+| Figure 18 | `fig8_pareto` | `fig8_pareto.py` |
+| Figure 19 | `fig7_segregation` | `fig_segregation.py` |
+| Figure 20 | `fig12_segregation_n2v` | `fig_segregation.py --models N2V` |
+| Figure 21 | `figF_crosshop` | `fig_structural_controls.py` |
+| Figure 22 | `figF_min_size` | `fig_structural_controls.py` |
+| Figure 23 | `fig_reach_SAGE` | `fig_reach.py --model SAGE` |
+| Figure 24 | `fig_utility_GCN` | `fig_utility.py --model GCN` |
 | Table 2 | `table1c.tex` | `tables.py` |
 | Table 3 (values at n = 500) | `table3.tex` | `tables.py` |
-| Table 5 | `table2.tex` | `tables.py` |
-| Table 6 | `table1.tex` | `tables.py` |
-| Table 7 | `table1m.tex` | `tables.py` |
-| Table 8 | `table4.tex` | `tables.py` |
-| Table 9 | `table5.tex` | `tables.py` |
+| Table 5 | `tablemoral.tex` | `tables.py` |
+| Table 7 | `table2.tex` | `tables.py` |
+| Table 8 | `table1.tex` | `tables.py` |
+| Table 9 | `table1m.tex` | `tables.py` |
+| Table 10 | `table4.tex` | `tables.py` |
+| Table 11 | `table5.tex` | `tables.py` |
+| Table 12 | `tableleak.tex` | `tables.py` |
+| Table 13 | `tableheldout.tex` | `tables.py` |
+| Table 14 | `tablescale.tex` | `tables.py` |
+| Table 15 | `tablematched.tex` | `tables.py` |
+| Table 16 | `tablebudget.tex` | `tables.py` |
+| Table 17 | `tableaucgroup.tex` | `tables.py` |
 
-Figures 1 and 7 are drawings. The statistics of Table 1 are printed by
+Figures 1, 7 and 8 are drawings. The statistics of Table 1 are printed by
 `run_structure.py` and stored in `results/<dataset>/target_k.json`.
+
+Post-processing on a GPU is not exactly reproducible: refitting it moves the reach
+of Section 6.5 by a few points on a seed, and the rank-based gap on Synthetic by up
+to 0.28 (Appendix F.5). The other results are read from the stored runs.
 
 ## Data
 
@@ -133,5 +164,5 @@ removed.
 - Graphair (Ling et al., 2023), from the DIG library: <https://github.com/divelab/DIG>, GPL-3.0, license in `vendor/DIG/LICENSE`.
 
 UGE (Wang et al., 2022) is reimplemented in `khopfair/baselines.py` on the GCN
-encoder of this repository; Appendix C of the paper details the adaptations of
+encoder of this repository; Appendix E of the paper details the adaptations of
 every baseline.

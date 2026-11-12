@@ -46,6 +46,7 @@ FAMILY_COLORS = {
     "fair": GREEN,
     "ours": ORANGE,
     "optimum": VERMILLION,
+    "moral": GREEN,
 }
 
 MARKERS = {
@@ -59,6 +60,7 @@ MARKERS = {
     "EDITS": "D",
     "FairMILE": "X",
     "Graphair": "H",
+    "MORAL": "d",
     "post-processing": "o",
     "optimum": "*",
 }

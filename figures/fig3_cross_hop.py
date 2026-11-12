@@ -222,7 +222,7 @@ def build_grid(
 
 def build_stacked(
     datasets: list[str], width: float, height: float, name: str,
-    cell_font: float = CELL_FONT_SIZE,
+    cell_font: float = CELL_FONT_SIZE, delta: bool = False,
 ) -> None:
     left, right = datasets[:-1], datasets[-1]
     fig = plt.figure(figsize=(width, height), layout="constrained")
@@ -232,7 +232,7 @@ def build_stacked(
     for index, dataset in enumerate(left):
         ax = fig.add_subplot(grid[index, 0])
         mesh = draw_panel(ax, dataset, index, xlabel=index == len(left) - 1,
-                          cell_font=cell_font) or mesh
+                          delta=delta, cell_font=cell_font) or mesh
         # Pin the first strip to the top and the last to the bottom, so the
         # left column spans the same height as the square matrix.
         if index == 0:
@@ -241,10 +241,10 @@ def build_stacked(
             ax.set_anchor("S")
         axes.append(ax)
     ax = fig.add_subplot(grid[:, 1])
-    mesh = draw_panel(ax, right, len(left), cell_font=cell_font) or mesh
+    mesh = draw_panel(ax, right, len(left), delta=delta, cell_font=cell_font) or mesh
     axes.append(ax)
     if mesh is not None:
-        _colorbar(fig, mesh, axes)
+        _colorbar(fig, mesh, axes, delta=delta)
     _style.save(fig, name)
 
 
@@ -269,7 +269,7 @@ def build(
         return
 
     if layout == "stacked":
-        build_stacked(available, width, panel_height, name, cell_font=cell_font)
+        build_stacked(available, width, panel_height, name, cell_font=cell_font, delta=delta)
     else:
         build_grid(available, columns or min(3, len(available)), panel_height, name,
                    delta=delta, cell_font=cell_font)
@@ -285,7 +285,7 @@ def main() -> None:
     parser.add_argument("--width", type=float, default=4.0,
                         help="figure width, stacked layout only")
     parser.add_argument("--delta", action="store_true",
-                        help="relative change of NB instead of correlations (grid layout)")
+                        help="relative change of NB instead of correlations")
     parser.add_argument("--cell-font", type=float, default=CELL_FONT_SIZE,
                         help="font size of the cell annotations")
     parser.add_argument("--name", default=None)

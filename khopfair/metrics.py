@@ -100,6 +100,67 @@ def structural_bias(A_tilde_k, sensitive, groups=None) -> float:
 
 
 # --------------------------------------------------------------------------
+# scale-free and composition-controlled variants: NF is
+# mechanically tied to the magnitude of the predictor's scores -- a constant
+# predictor h=c gives NF^(k)(c) = c * NB^(k) exactly).
+# --------------------------------------------------------------------------
+def mean_score_at_distance(A_tilde_k: sp.spmatrix, scores) -> float:
+    """Average predicted score over the k-hop pairs, one node, one vote.
+
+    :math:`\\bar\\phi^{(k)}(h) = \\frac{1}{|V^{(k)}|}\\sum_{v \\in V^{(k)}}
+    \\frac{1}{|N^{(k)}(v)|}\\sum_{v' \\in N^{(k)}(v)} h(v, v')`, the uniform
+    (not group-conditioned) counterpart of :func:`group_exposure`'s columns
+    summed. For ``scores`` equal to the k-hop indicator itself this is 1 by
+    construction, which is what makes :func:`neighborhood_fairness_scalefree`
+    recover :math:`NB^{(k)}` for *any* constant predictor, not just ``c=0.5``.
+    """
+    A = sp.csr_matrix(A_tilde_k)
+    counts = np.asarray((A > 0).sum(axis=1)).ravel()
+    weighted = np.asarray(A.multiply(scores).sum(axis=1)).ravel()
+    has_neighbours = counts > 0
+    if not has_neighbours.any():
+        return float("nan")
+    f = weighted[has_neighbours] / counts[has_neighbours]
+    return float(f.mean())
+
+
+def neighborhood_fairness_scalefree(A_tilde_k, sensitive, scores, groups=None) -> float:
+    """``NF^(k)(h)`` divided by the mean predicted score at distance k.
+
+    Scale-free: invariant to ``h -> c * h`` for any ``c > 0``. A constant
+    predictor ``h = c`` gives exactly ``NB^(k)`` under this variant, for
+    every ``c``, instead of ``c * NB^(k)``.
+    """
+    nf = neighborhood_fairness(A_tilde_k, sensitive, scores, groups)
+    scale = mean_score_at_distance(A_tilde_k, scores)
+    return float(nf / scale) if scale > 0 else float("nan")
+
+
+def neighborhood_fairness_composition(A_tilde_k, sensitive, scores, groups=None) -> float:
+    """Gap between groups in their mean score *per target group* at distance k.
+
+    Each node averages its scores over its k-hop neighbours of a given group,
+    so the composition of the neighbourhood no longer enters: any constant
+    predictor gets exactly 0, unlike ``NF^(k)`` and its scale-free variant.
+    """
+    groups = sorted(set(sensitive.tolist())) if groups is None else groups
+    S = _one_hot(sensitive, groups)
+    A = sp.csr_matrix(A_tilde_k)
+    counts = np.asarray(A @ S)
+    weighted = np.asarray(A.multiply(scores) @ S)
+    gap = 0.0
+    for j in range(len(groups)):
+        means = []
+        for s in groups:
+            members = (sensitive == s) & (counts[:, j] > 0)
+            if members.any():
+                means.append((weighted[members, j] / counts[members, j]).mean())
+        if len(means) >= 2:
+            gap = max(gap, max(means) - min(means))
+    return float(gap)
+
+
+# --------------------------------------------------------------------------
 # aggregated k-hop metrics (Section 6.2)
 # --------------------------------------------------------------------------
 def mean_nf(nf_by_k: dict[int, float]) -> float:

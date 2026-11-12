@@ -144,15 +144,16 @@ class PostProcessor:
         for _ in iterator:
             optimiser.zero_grad()
             total, detail = self.loss(self.values, alpha)
+            # Keep the values this loss was measured on, before the step moves them.
+            if detail["loss"] < best:
+                best = detail["loss"]
+                self.best_values = self.values.detach().clone()
             total.backward()
             optimiser.step()
             with torch.no_grad():
                 self.values.clamp_(0.0, 1.0)
 
             self.history.append(detail)
-            if detail["loss"] < best:
-                best = detail["loss"]
-                self.best_values = self.values.detach().clone()
         return self
 
     def apply(self, scores: sp.csr_matrix) -> sp.csr_matrix:
@@ -176,6 +177,107 @@ class PostProcessor:
         base = sp.csr_matrix(scores)
         untouched = base - base.multiply(support)
         return (untouched + replacement).tocsr()
+
+
+class GroupOffsetPostProcessor(PostProcessor):
+    """Low-capacity post-processing: one additive offset per (group, group)
+    pair and target distance, instead of one free parameter per edge.
+
+    ``PostProcessor`` has one free parameter per adjusted pair, so it cannot generalise to a
+    k-hop pair it was not given -- its correction is exactly zero there by
+    construction (confirmed empirically: ``experiments/
+    run_postprocess_heldout.py``). This class instead learns, for each target
+    order ``k`` and each unordered pair of groups ``(s, s')``, a single
+    scalar ``U_{k,s,s'}`` added to the score of *every* pair of that type at
+    that distance, so the correction applies unchanged to a pair outside the
+    fitting set as long as its distance and group pair are the same -- the
+    minimal structure that can generalise at all under this framework.
+    """
+
+    def _setup(self, pairs, values_by_k, sensitive, n_nodes, weights, device) -> None:
+        super()._setup(pairs, values_by_k, sensitive, n_nodes, weights, device)
+        self.group_rows = self.sensitive[self.rows]
+        self.group_cols = self.sensitive[self.cols]
+        # one symmetric offset per unordered (group, group) pair, per target k
+        self.offset = torch.zeros(
+            len(self.target_ks), self.n_groups, self.n_groups,
+            device=self.device, requires_grad=True,
+        )
+        self._k_index = {k: i for i, k in enumerate(self.target_ks)}
+
+    def _values_from_offset(self) -> torch.Tensor:
+        sym = (self.offset + self.offset.transpose(1, 2)) / 2
+        values = self.reference.clone()
+        for k, sl in self.slices.items():
+            i = self._k_index[k]
+            values = values.clone()
+            values[sl] = values[sl] + sym[i, self.group_rows[sl], self.group_cols[sl]]
+        return torch.clamp(values, 0.0, 1.0)
+
+    def fit(
+        self,
+        n_iter: int = N_ITER,
+        lr: float = LR,
+        alpha: float = 0.0,
+        progress: bool = False,
+    ) -> "GroupOffsetPostProcessor":
+        optimiser = torch.optim.Adam([self.offset], lr=lr)
+        self.history: list[dict] = []
+        best = float("inf")
+        self.best_values = self._values_from_offset().detach().clone()
+
+        iterator = tqdm(range(n_iter), leave=False) if progress else range(n_iter)
+        for _ in iterator:
+            optimiser.zero_grad()
+            values = self._values_from_offset()
+            total, detail = self.loss(values, alpha)
+            # Keep the values this loss was measured on, before the step moves them.
+            if detail["loss"] < best:
+                best = detail["loss"]
+                self.best_values = values.detach().clone()
+            total.backward()
+            optimiser.step()
+
+            self.history.append(detail)
+        return self
+
+    @property
+    def n_free_parameters(self) -> int:
+        """Number of scalars actually optimised (vs. :attr:`n_pairs` for the full-capacity model)."""
+        n = self.n_groups * (self.n_groups + 1) // 2
+        return len(self.target_ks) * n
+
+    def apply_to_matrix(
+        self, scores: sp.csr_matrix, khop_matrices: dict[int, sp.spmatrix]
+    ) -> sp.csr_matrix:
+        """Apply the learned group-level offsets to *every* pair of
+        ``khop_matrices``, not only the ones ``fit`` saw.
+
+        Unlike :meth:`PostProcessor.apply`, which only ever touches the
+        exact pairs it was constructed from, this is what makes the offset
+        correction actually generalise: a pair that was never part of the
+        fitting set still gets ``U_{k, group(u), group(v)}`` added, as long
+        as its distance ``k`` is one of ``self.target_ks``.
+        """
+        with torch.no_grad():
+            offset = (self.offset + self.offset.transpose(1, 2)) / 2
+            offset = offset.cpu().numpy()
+
+        base = sp.csr_matrix(scores).tolil()
+        for k in self.target_ks:
+            i = self._k_index[k]
+            coo = sp.coo_matrix(khop_matrices[k])
+            keep = coo.row < coo.col
+            r, c = coo.row[keep], coo.col[keep]
+            if len(r) == 0:
+                continue
+            sensitive_np = self.sensitive.cpu().numpy()
+            delta = offset[i, sensitive_np[r], sensitive_np[c]]
+            current = np.asarray(sp.csr_matrix(base)[r, c]).ravel()
+            new_vals = np.clip(current + delta, 0.0, 1.0)
+            base[r, c] = new_vals
+            base[c, r] = new_vals
+        return base.tocsr()
 
 
 class DyadicPostProcessor(PostProcessor):

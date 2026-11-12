@@ -24,9 +24,12 @@ import argparse
 import matplotlib.pyplot as plt
 import numpy as np
 
+import pandas as pd
+
 import _load
 import _style
 from _style import DATASET_LABELS, FAMILY_COLORS, MARKERS
+from tables import _moral_frame
 
 from khopfair.config import BASE_MODELS, FAIRNESS_BASELINES, MAIN_DATASETS
 
@@ -40,6 +43,9 @@ def build(
 ) -> None:
     _style.use_paper_style()
     base = _load.baselines(datasets=datasets)
+    moral = _moral_frame(datasets)
+    if not moral.empty:
+        base = pd.concat([base, moral], ignore_index=True)
     post = _load.postprocessed(datasets=datasets)
     selected = _load.select_validated(post, base, "target")
 
@@ -74,7 +80,12 @@ def build(
         shown = subset[subset["AUC"] > MIN_AUC]
 
         for _, row in shown.iterrows():
-            family = "base" if row["model"] in BASE_MODELS else "fair"
+            if row["model"] == "MORAL":
+                family = "moral"
+            elif row["model"] in BASE_MODELS:
+                family = "base"
+            else:
+                family = "fair"
             ax.scatter(
                 row["AUC"],
                 row[column],
@@ -154,6 +165,13 @@ def build(
         )
         for model in BASE_MODELS + FAIRNESS_BASELINES
     ]
+    if not moral.empty:
+        handles.append(
+            plt.Line2D(
+                [], [], linestyle="none", marker=MARKERS["MORAL"], markersize=5,
+                color=FAMILY_COLORS["moral"], label="MORAL",
+            )
+        )
     handles += [
         plt.Line2D(
             [], [], linestyle="none", marker="o", markersize=5,

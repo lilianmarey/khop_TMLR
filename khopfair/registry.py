@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from .baselines import FAIRNESS_BASELINES
+from .moral import MORALPredictor
 from .predictors import BASE_PREDICTORS, EmbeddingPredictor
 from .splits import Split
 
 MODELS: dict[str, type[EmbeddingPredictor]] = {
     **BASE_PREDICTORS,
     **FAIRNESS_BASELINES,
+    "MORAL": MORALPredictor,
 }
 
 

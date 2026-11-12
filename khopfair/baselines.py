@@ -402,6 +402,8 @@ class FairMILEBaseline(EmbeddingPredictor):
 
     coarsen_level = 2
     epochs = 200
+    #: weight of the fairness loss in the refinement
+    lambda_fl = 0.5
 
     def embed(self) -> np.ndarray:
         _vendor.ensure_path()
@@ -476,6 +478,7 @@ class FairMILEBaseline(EmbeddingPredictor):
         args.embed_dim = embed_dim
         args.coarsen_level = coarsen_level
         args.epoch = epochs
+        args.lambda_fl = self.lambda_fl
 
         np.random.seed(seed)
         tf.random.set_seed(seed)
@@ -517,6 +520,8 @@ class GraphairBaseline(EmbeddingPredictor):
     warmup = 50
     lr = 1e-4
     weight_decay = 1e-5
+    #: weight of the adversarial term (``alpha`` of the reference implementation)
+    adversary_weight = 0.1
 
     def embed(self) -> np.ndarray:
         _vendor.ensure_path()
@@ -555,6 +560,7 @@ class GraphairBaseline(EmbeddingPredictor):
             classifier_model=classifier,
             lr=self.lr,
             weight_decay=self.weight_decay,
+            alpha=self.adversary_weight,
             dataset=self.split.dataset,
             # the contrastive projection head must match the encoder output,
             # which the shared protocol fixes at EMBEDDING_DIM

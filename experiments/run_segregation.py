@@ -70,6 +70,11 @@ import pandas as pd
 import scipy.sparse as sp
 from scipy.special import expit
 
+import sys as _sys
+from pathlib import Path as _Path
+
+_sys.path.insert(0, str(_Path(__file__).resolve().parent.parent / "figures"))
+
 from _common import (
     datasets,
     load_scores,
@@ -82,11 +87,43 @@ from _common import (
     write_rows,
 )
 
-from khopfair.config import SEEDS, mitigation_orders
+from khopfair.config import FAIRNESS_BASELINES, LR, N_ITER, SEEDS, mitigation_orders
+from khopfair.mitigation import DyadicPostProcessor, PostProcessor
 
-STRATEGIES = ("top", "dyadic", "khop", "khop_inter", "khop_likely")
+import _load  # figures/_load.py: alpha chosen on validation (noqa: E402)
+
+STRATEGIES = (
+    "top", "dyadic", "khop", "khop_inter", "khop_likely",
+    # Controls: "dyadic" (most probable inter-group pairs) is a stylized
+    # proxy, not what an actual fairness-aware method does, and the k-hop
+    # greedy's node-level average could in principle be driven by its
+    # preference for low-degree (hence often segregated) nodes rather than
+    # by targeting segregation as such. These isolate both concerns.
+    "random_inter",     # uniformly random inter-group pairs: a weaker, non-
+                         # ranked control for "dyadic".
+    "dyadic_segregated", # most probable inter-group pairs restricted to
+                         # those incident to an *already segregated* node in
+                         # the training graph: dyadic ranking, but
+                         # structure-aware like the k-hop greedy.
+    "low_degree",        # most probable inter-group pairs restricted to those
+                         # incident to a node of the lowest degree quartile.
+    "sp_post",           # most probable pairs under the model *after* SP
+                         # post-processing (its own, real recommendations,
+                         # not a proxy for "a fair method").
+    "nf_post",           # most probable pairs under the model *after* NF~
+                         # post-processing: the proposed method's own output.
+    "fair_baseline",     # most probable pairs under the best-AUC
+                         # fairness-aware baseline's own scores.
+)
+#: one strategy per fairness-aware baseline, independent of the standard model
+BASELINE_STRATEGIES = tuple(f"baseline_{name}" for name in (*FAIRNESS_BASELINES, "MORAL"))
 #: ``khop_likely`` only considers pairs scored at least this high.
 LIKELY_THRESHOLD = 0.9
+#: lowest-degree share of the tracked nodes targeted by ``low_degree``.
+LOW_DEGREE_QUANTILE = 25
+#: clipping saturates post-processed scores at 1: their ties are broken by the
+#: model's original logit, the only ranking information they still carry.
+POST_STRATEGIES = {"sp_post": "dyadic", "nf_post": "aggregated"}
 
 
 class ExposureState:
@@ -175,6 +212,11 @@ class SegregationCounter:
         kinds = (self.counts > 0).sum(axis=1)
         return int(np.sum(self.tracked & (kinds == 1)))
 
+    def segregated_mask(self) -> np.ndarray:
+        """Boolean mask of the currently segregated nodes (see :meth:`uniform`)."""
+        kinds = (self.counts > 0).sum(axis=1)
+        return self.tracked & (kinds == 1)
+
     def own_group_only(self) -> int:
         """Neighbours all in the node's own group (stricter variant)."""
         foreign = self.counts.sum(axis=1) - self.counts[
@@ -185,7 +227,7 @@ class SegregationCounter:
 
 def run_strategy(
     strategy, scores, logits, matrices, ks, weights, sensitive, split, budget,
-    threshold=LIKELY_THRESHOLD,
+    threshold=LIKELY_THRESHOLD, rank_logits=None, secondary=None,
 ):
     n = scores.shape[0]
     P = scores.copy()
@@ -193,6 +235,8 @@ def run_strategy(
     state = ExposureState(matrices, orders, P, sensitive, weights)
     counter = SegregationCounter(sp.csr_matrix(matrices[1]), sensitive)
     test_edges = {tuple(sorted(e)) for e in split.test_edges}
+    rank_logits = logits if rank_logits is None else rank_logits
+    secondary = rank_logits if secondary is None else secondary
 
     # distance of every pair in the training graph (0 = beyond K / unreachable)
     distance = np.zeros((n, n), dtype=np.int16)
@@ -202,18 +246,30 @@ def run_strategy(
 
     iu, ju = np.triu_indices(n, k=1)
     candidate = (distance[iu, ju] != 1) & counter.tracked[iu] & counter.tracked[ju]
-    if strategy in ("dyadic", "khop_inter", "khop_likely"):
+    if strategy in ("dyadic", "khop_inter", "khop_likely", "random_inter", "dyadic_segregated", "low_degree"):
         candidate &= sensitive[iu] != sensitive[ju]
+    if strategy == "dyadic_segregated":
+        # static: segregation of the *training* graph, before any recommendation
+        segregated0 = counter.segregated_mask()
+        candidate &= segregated0[iu] | segregated0[ju]
+    if strategy == "low_degree":
+        degree = np.asarray((sp.csr_matrix(matrices[1]) > 0).sum(axis=1)).ravel()
+        low = degree <= np.percentile(degree[counter.tracked], LOW_DEGREE_QUANTILE)
+        candidate &= low[iu] | low[ju]
     iu, ju = iu[candidate], ju[candidate]
     if strategy == "khop_likely":
         keep = scores[iu, ju] >= threshold
         iu, ju = iu[keep], ju[keep]
 
     greedy = strategy.startswith("khop")
-    if not greedy:
+    if strategy == "random_inter":
+        rng = np.random.default_rng(split.seed)
+        order = rng.permutation(len(iu))[:budget]
+        chosen = list(zip(iu[order], ju[order]))
+    elif not greedy:
         # primary key: logit, descending; ties broken at random
         tie_break = np.random.default_rng(split.seed).random(len(iu))
-        order = np.lexsort((tie_break, -logits[iu, ju]))[:budget]
+        order = np.lexsort((tie_break, -secondary[iu, ju], -rank_logits[iu, ju]))[:budget]
         chosen = list(zip(iu[order], ju[order]))
     else:
         by_k = {}
@@ -321,6 +377,39 @@ def candidate_scores(dataset, seed, model, split, matrices):
     return P, L
 
 
+def post_scores(strategy, dataset, seed, model, matrices, orders, scores, sensitive, weights):
+    """``model``'s scores after post-processing, at the validated alpha.
+
+    Reuses the already-recorded validation choice (``run_validation.py``);
+    falls back to ``None`` (caller skips the strategy) if it is not available
+    for this (dataset, seed, model).
+    """
+    chosen = _load.chosen_alpha(POST_STRATEGIES[strategy], [dataset], [seed])
+    chosen = chosen[(chosen["model"] == model) & (chosen["seed"] == seed)]
+    if chosen.empty:
+        return None
+    alpha = float(chosen["alpha"].iloc[0])
+    if strategy == "sp_post":
+        processor = DyadicPostProcessor(matrices, orders, scores, sensitive)
+    else:
+        processor = PostProcessor(matrices, orders, scores, sensitive, weights=weights)
+    processor.fit(n_iter=N_ITER, lr=LR, alpha=alpha)
+    return processor.apply(scores)
+
+
+def best_fairness_baseline(dataset, seed) -> str | None:
+    """The fairness-aware baseline with the highest AUC for this (dataset, seed)."""
+    best_name, best_auc = None, -1.0
+    for name in FAIRNESS_BASELINES:
+        path = seed_dir(dataset, seed, "eval") / f"{name}.csv"
+        if not path.exists():
+            continue
+        auc = float(pd.read_csv(path)["AUC"].iloc[0])
+        if auc > best_auc:
+            best_name, best_auc = name, auc
+    return best_name
+
+
 def run_one(dataset, seed, model, budget, overwrite, strategies=STRATEGIES,
             threshold=LIKELY_THRESHOLD):
     target = seed_dir(dataset, seed, "segregation") / f"{model}.csv"
@@ -343,9 +432,27 @@ def run_one(dataset, seed, model, budget, overwrite, strategies=STRATEGIES,
     rows = []
     for strategy in strategies:
         started = time.perf_counter()
+        rank_logits = None
+        secondary = None
+        if strategy in POST_STRATEGIES:
+            corrected = post_scores(strategy, dataset, seed, model, matrices, orders, scores, sensitive, weights)
+            if corrected is None:
+                print(f"[{dataset} seed={seed}] {model} {strategy}: no validated alpha, skipping")
+                continue
+            rank_logits = np.asarray(corrected.todense())
+            secondary = logits
+        elif strategy in BASELINE_STRATEGIES:
+            rank_logits = np.asarray(load_scores(dataset, seed, strategy.removeprefix("baseline_")).todense())
+        elif strategy == "fair_baseline":
+            baseline = best_fairness_baseline(dataset, seed)
+            if baseline is None:
+                print(f"[{dataset} seed={seed}] {model} fair_baseline: no baseline available, skipping")
+                continue
+            rank_logits = np.asarray(load_scores(dataset, seed, baseline).todense())
+            print(f"[{dataset} seed={seed}] {model} fair_baseline -> using {baseline}'s own scores")
         result = run_strategy(
             strategy, scores, logits, matrices, ks, weights, sensitive, split, budget,
-            threshold=threshold,
+            threshold=threshold, rank_logits=rank_logits, secondary=secondary,
         )
         for row in result:
             row.update({"dataset": dataset, "seed": seed, "model": model})
@@ -373,7 +480,7 @@ def main() -> None:
     parser.add_argument("--model", default="N2V")
     parser.add_argument("--budget", type=int, default=100)
     parser.add_argument("--strategies", nargs="*", default=list(STRATEGIES),
-                        choices=STRATEGIES,
+                        choices=STRATEGIES + BASELINE_STRATEGIES,
                         help="recompute only these, keeping the others' rows")
     parser.add_argument("--likely-threshold", type=float, default=LIKELY_THRESHOLD)
     parser.add_argument("--overwrite", action="store_true")
