@@ -1,12 +1,33 @@
 # Beyond Dyadic Fairness: Distance-Aware Bias in Graph Link Prediction
 
-Code to reproduce every experiment, figure and table of the paper.
+Code for the paper by Lilian Marey, Tiphaine Viard and Charlotte Laclau,
+published in *Transactions on Machine Learning Research* (12/2026).
+[Paper on OpenReview](https://openreview.net/forum?id=1Si3qAU2Au)
 
 The paper introduces **k-hop fairness**, which conditions the fairness
 assessment of link prediction on the graph distance between nodes. It comes
 with a predictive gap `NF^(k)`, a structural bias `NB^(k)`, and a
 model-agnostic post-processing that mitigates `NF^(k)` at one distance or at
 all of them at once (`NF~`).
+
+## Citation
+
+```bibtex
+@article{marey2026beyond,
+  title   = {Beyond Dyadic Fairness: Distance-Aware Bias in Graph Link Prediction},
+  author  = {Marey, Lilian and Viard, Tiphaine and Laclau, Charlotte},
+  journal = {Transactions on Machine Learning Research},
+  issn    = {2835-8856},
+  year    = {2026},
+  url     = {https://openreview.net/forum?id=1Si3qAU2Au}
+}
+```
+
+## Acknowledgments
+
+This work was supported by the French National Research Agency (ANR) under grant ANR-23-CE23-0026 (project ReFAIR).
+
+
 
 ## Layout
 
